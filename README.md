@@ -18,4 +18,4 @@ backspace - return to previous menu
 Playlist format:
 "URL/FILE:path/to/file.mp3"||"Artist - Name"
 
-Music player 4/5 format is also supported but not required anymore (first line having --@name ..., the player checks if the playlist's first entry is --, if not, start reading from there)
+Music player 4/5 format is also supported but not required anymore (if first line doesn't have "--" then start reading from there)
