@@ -387,7 +387,8 @@ else
             if curx == nil then return end
             local key_str = tostring(key)
             if input.isKeyDown(key) then
-                if not (input.isGameUIVisible() or player():isTyping()) and keyDown[key_str] ~= true then
+                if (input.isGameUIVisible() or player():isTyping()) then return end
+                if keyDown[key_str] ~= true then
                     keyDown[key_str] = true
                     if callback then callback() end
                 end
