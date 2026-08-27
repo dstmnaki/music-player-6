@@ -1,3 +1,4 @@
+```
 New version of my music player for starfall, garry's mod
 Connect the chip to a screen and check below
 
@@ -14,8 +15,9 @@ arrow up/down - move selection up and down
 enter - open selected artist tab/play selected song
 backspace - return to previous menu
 
-
 Playlist format:
 "URL/FILE:path/to/file.mp3"||"Artist - Name"
 
+Add one per line!
 Music player 4/5 format is also supported but not required anymore (if first line doesn't have "--" then start reading from there)
+```
