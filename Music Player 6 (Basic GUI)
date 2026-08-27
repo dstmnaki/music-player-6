@@ -41,11 +41,10 @@ if SERVER then
             net.send(ply,false)
         end,
         ["!volume"] = function(ply,lastSaid)
-            local volume = lastSaid[2]
-            if string.find(volume, ".") then return end
-            if tonumber(volume) < 0 then return end
+            local volume = tonumber(lastSaid[2])
+            if volume < 0 then return end
             net.start("sendVolume")
-            net.writeString(volume)
+            net.writeString(tostring(math.round(volume,0)))
             net.send(ply,false)
         end,
         ["!pause"] = function(ply)
@@ -338,7 +337,7 @@ else
         end)
         
         
-        getListFromFile("musicplayer6/mytracklist.txt")
+        --getListFromFile("musicplayer6/mytracklist.txt")
         
         local defaultFont = render.getDefaultFont()
         
