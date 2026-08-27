@@ -7,7 +7,7 @@ Commands:
 !addList url or path/to/file.txt - adds songs from list into library (file path relative to data/sf_filedata/)
 !play (alone) - unpauses song if one is playing
 !pause - toggles pause
-!volume - change volume (whole numbers, i.e 100 for 100% volume, supports higher than that tho)
+!volume number - change volume (whole numbers, i.e 100 for 100% volume, supports higher than that tho)
 
 Navigation:
 while looking at screen
