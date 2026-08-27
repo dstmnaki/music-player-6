@@ -1,0 +1,541 @@
+--@name Music Player 6
+--@author Nakkitsunami
+--@shared
+
+--[[
+!play url/FILE:path/to/file.mp3 (relative to game, aka add "sound/" to the start)
+!addList url/path/to/file.txt (relative to sf_filedata/)
+!play (without url/path, unpauses if song is playing)
+!pause (toggles pause)
+
+(Navigation requires you to look at the screen)
+arrow up/down (navigate menus)
+enter/backspace (select, return to previous menu)
+--]]
+
+if SERVER then
+    local commands = {
+        ["!addList"] = function(ply,lastSaid)
+            net.start("sendPlayListBack")
+            net.writeString(lastSaid[2])
+            net.send(ply,false)
+        end,
+        ["!play"] = function(ply,lastSaid)
+            net.start("sendPlay")
+            net.writeString(lastSaid[2] ~= nil and lastSaid[2] or "PLAY")
+            net.send(ply,false)
+        end,
+        ["!volume"] = function(ply,lastSaid)
+            local volume = lastSaid[2]
+            if tonumber(volume) < 0 then return end
+            net.start("sendVolume")
+            net.writeString(volume)
+            net.send(ply,false)
+        end,
+        ["!pause"] = function(ply)
+            net.start("sendPause")
+            net.send(ply,false)
+        end
+    }
+    
+    hook.add("PlayerSay", "", function(ply, text, teamChat)
+        if text:sub(1,1) ~= "!" then return end
+        local lastSaid = string.explode(" ", text)
+        local command = lastSaid[1]
+        if commands[command] then commands[command](ply,lastSaid) end
+        if player() == owner() then
+            return ""
+        end
+    end)
+else
+    local perms = {
+        "bass.loadURL",
+        "bass.loadFile",
+        "file.exists",
+        "file.read"
+    }
+    
+    function hasPermissions()
+        for _, v in pairs(perms) do
+            if not hasPermission(v) then return false end
+        end
+        return true
+    end
+    
+    local permissionSatisfied = hasPermissions()
+    
+    function initialize()
+        local httpQueue = {}
+        local httpRequesting = false
+        
+        local songListNotSorted = {}
+        local songListSorted = {}
+        local sortingList = false
+        local sortingListState = ""
+        
+        local bandNames = {}
+        local selectedBand = nil
+        local listEntries = 0
+        
+        local cachedUrls = {}
+        local storeBands = {}
+        
+        local _snd = nil
+        local wait = false
+        
+        local scrollTarget = 0
+        local scrollTargetArtists = 0
+        local scroll = 0
+        local arrowHold = 0
+        
+        local currentSong = {}
+        local isPlaying = false
+        
+        local keyDown = {}
+        
+        local volume = 1
+        
+        function math.expDecay(rate,from,to)
+            local frametime = (function() return timer.frametime() end)
+            return to + ( from - to ) * math.exp( -rate * frametime() )
+        end
+        
+        function sndSetup(snd)
+            if snd == nil then return end
+            _snd = snd
+            
+            snd:play()
+            snd:setPos(player():getPos())
+            snd:setFade(500,0)
+            snd:setVolume(volume)
+            snd:setLooping(1)
+            snd:play()
+            
+            isPlaying = true
+            wait = false
+        end
+        
+        function playURL(url,name,band)
+            if wait == true then return end
+            wait=true
+            
+            isPlaying = false
+            
+            if _snd != nil then 
+                _snd:stop()
+            end
+            if url:sub(1,5) == "FILE:" then
+                if name == nil then
+                    name = string.getFileFromFilename(url)
+                end
+                url = url:sub(6,-1)
+                bass.loadFile(url,"3d noblock",function(snd)
+                    sndSetup(snd)
+                end)
+            else
+                if string.find(url, "github.com") then
+                    url = http.urlGithubToRaw(url)
+                end
+                if string.find(url, "www.dropbox.com") then
+                    url = http.urlDropboxToRaw(url)
+                end
+                
+                bass.loadURL(url,"3d noblock",function(snd)
+                    sndSetup(snd)
+                end)
+            end
+            
+            if name ~= nil and band ~= nil then
+                print("Now playing, "..name.." by "..band)
+                currentSong = {url,name,band}
+            else
+                if name == nil then name = "Unknown" end
+                print("Now playing "..name)
+                currentSong = {url,name}
+            end
+        end
+        
+        function songList()
+            songListSorted = {}
+            local tracklistWithBands = songListNotSorted
+            local returnTable = {}
+            for _, song in ipairs(tracklistWithBands) do
+                local url = song[1]
+                local songDetails = song[2]
+                local extractedBand, songName = songDetails:match("^(.-) %- (.+)$")
+                if extractedBand == nil then
+                    songName = songDetails
+                end
+                
+                if extractedBand == nil or extractedBand == "" then
+                    extractedBand = "Other"
+                end
+                
+                local isLocal = song[1]:sub(1,5)=="FILE:"
+                
+                local bandName = (isLocal and "[LOCAL] " or "")..extractedBand
+                
+                table.insert(returnTable,{song[1],bandName.. " - " .. songName})
+                
+                if not songListSorted[extractedBand] then songListSorted[extractedBand] = {} end
+                
+                songListSorted[extractedBand][#songListSorted[extractedBand]+1] = {url,songName,isLocal}
+            end
+            return returnTable
+        end
+        
+        function addSongs(getFileData)
+            if getFileData != nil then
+                sortingList = true
+                sortingListState = "adding"
+                
+                local lines = string.explode("\n",getFileData,nil)
+                local linesCount = #lines
+                local lineIndex = lines[1]:sub(1,2) == "--" and 1 or 0
+                timer.create("addsongs",0.1,0,function()
+                    lineIndex = lineIndex + 1
+                    local this = lines[lineIndex]
+                    if this != nil and this != "" then
+                        local line = string.explode("||",this,nil)
+                        if line != nil and line != "" then
+                            local lineURL = line[1]:sub(2,string.len(line[1])-1)
+                            if not cachedUrls[lineURL] then
+                                cachedUrls[lineURL] = true
+                                local lineFULL = line[2]:sub(2,string.len(line[2])-1)
+                                if player() == owner() then
+                                    printConsole("Loaded song: "..lineFULL)
+                                end
+                                
+                                table.insert(songListNotSorted,1,{lineURL,lineFULL})
+                            end
+                        end
+                    end
+                    if lineIndex >= linesCount then
+                        timer.remove("addsongs")
+                        
+                        for _, song in ipairs(songListNotSorted) do
+                            local bandName = song[2]:match("^(.-) %- ") or song[2]
+                            
+                            if not storeBands[bandName] then
+                                storeBands[bandName] = true
+                                table.insert(bandNames, bandName)
+                            end
+                        end
+                        table.sort(bandNames)
+                        
+                        songList()
+                        
+                        scrollTarget = 0
+                        scroll = 0
+                        
+                        sortingListState = "done"
+                        timer.simple(1,function()
+                            sortingListState = ""
+                            sortingList = false
+                        end)
+                    end
+                end)
+            end
+        end
+        
+        function getSongsByBand(band)
+            local nameIndexMap = {}
+            local names = {}
+            
+            for _, entry in ipairs(songListSorted[band]) do
+                local songURL = entry[1]
+                local songName = entry[2]
+                local isLocal = entry[3]
+                
+                names[#names+1] = songName
+                nameIndexMap[songName] = {songURL, songName, band, isLocal}
+            end
+            
+            table.sort(names)
+            
+            local sortedTracks = {}
+            for _, songName in ipairs(names) do
+                sortedTracks[#sortedTracks+1] = nameIndexMap[songName]
+            end
+            
+            return sortedTracks
+        end
+        
+        function getListFromFile(path)
+            local fileExists = file.exists(path)
+            if not fileExists then return end
+            local getFileData = file.read(path)
+            addSongs(getFileData)
+        end
+        
+        function getListFromURL(url)
+            if string.find(url, "github.com") then
+                url = http.urlGithubToRaw(url)
+            end
+            if string.find(url, "www.dropbox.com") then
+                url = http.urlDropboxToRaw(url)
+            end
+            
+            httpQueue[#httpQueue+1] = {url,function(urlData)
+                addSongs(urlData)
+            end}
+        end
+        
+        net.receive("sendPlayListBack", function(len,ply)
+            local messageBit = net.readString()
+            if messageBit:lower():startsWith("http") then
+                getListFromURL(messageBit)
+            else
+                getListFromFile(messageBit)
+            end
+        end)
+        
+        net.receive("sendPlay", function(len,ply)
+            local messageBit = net.readString()
+            if messageBit == "PLAY" then
+                if _snd ~= nil then
+                    _snd:play()
+                    isPlaying = true
+                end
+                return
+            end
+            playURL(messageBit)
+        end)
+        
+        net.receive("sendPause", function(len,ply)
+            if _snd ~= nil then
+                isPlaying = not isPlaying
+                if isPlaying then
+                    _snd:play()
+                else
+                    _snd:pause()
+                end
+            end
+        end)
+        
+        net.receive("sendVolume", function(len,ply)
+            local messageBit = net.readString()
+            volume = tonumber(messageBit)/100
+            if _snd ~= nil then
+                _snd:setVolume(volume)
+            end
+        end)
+        
+        
+        getListFromFile("musicplayer6/mytracklist.txt")
+        
+        local defaultFont = render.getDefaultFont()
+        
+        function displayConsole(title,display)
+            if display then display() end
+            
+            -- block background overlap
+            render.setColor(Color(0,0,0))
+            render.drawRectFast(0,0,1024,23)
+            
+            render.setColor(Color(255))
+            render.drawSimpleText(5, 5, title, TEXT_ALIGN.LEFT, TEXT_ALIGN.TOP)
+            render.drawSimpleText(512-5, 5, "CONSOLE", TEXT_ALIGN.RIGHT, TEXT_ALIGN.TOP)
+            
+            -- title and display separator
+            render.drawLine(0,23,1024,23)
+        end
+        
+        function displayListUpdate()
+            if sortingListState == "done" then
+                displayConsole("Playlist Updater [Finished]",function()
+                    render.drawSimpleText(5, 5+20, "All Done!", TEXT_ALIGN.LEFT, TEXT_ALIGN.TOP)
+                end)
+            end
+            if sortingListState == "done" or not sortingList then return end
+            
+            displayConsole("Playlist Updater [Fetching Songs...]",function()
+                for k, v in pairs(songListNotSorted) do
+                    if k > 25 then break end
+                    render.drawSimpleText(5, 5 + 20*k, v[2], TEXT_ALIGN.LEFT, TEXT_ALIGN.TOP)
+                end
+            end)
+        end
+        function selectBand(band)
+            if type(band) == "number" then
+                selectedBand = getSongsByBand(bandNames[band])
+            else
+                selectedBand = getSongsByBand(band)
+            end
+            scrollTargetArtists = scrollTarget
+            scrollTarget = 0
+            scroll = 0
+        end
+        
+        function pressKey(key,callback,callback_loop,callback_release)
+            local curx, cury = render.cursorPos(player(), nil)
+            if curx == nil then return end
+            local key_str = tostring(key)
+            if input.isKeyDown(key) then
+                if not (input.isGameUIVisible() or player():isTyping()) and keyDown[key_str] ~= true then
+                    keyDown[key_str] = true
+                    if callback then callback() end
+                end
+                if callback_loop then callback_loop() end
+            else
+                if keyDown[key_str] ~= false then
+                    keyDown[key_str] = false
+                    if callback_release then callback_release() end
+                end
+            end
+        end
+        
+        function controlMenus()
+            pressKey(KEY.UPARROW,function()
+                arrowHold = timer.curtime() + 0.5
+                scrollTarget = scrollTarget - 1
+            end,function()
+                if timer.curtime() - arrowHold >= 0 then
+                    arrowHold = timer.curtime() + 0.1
+                    scrollTarget = scrollTarget - 1
+                end
+            end)
+            pressKey(KEY.DOWNARROW,function()
+                arrowHold = timer.curtime() + 1
+                scrollTarget = scrollTarget + 1
+            end,function()
+                if timer.curtime() - arrowHold >= 0 then
+                    arrowHold = timer.curtime() + 0.1
+                    scrollTarget = scrollTarget + 1
+                end
+            end)
+            
+            scroll = math.expDecay(10,scroll,scrollTarget)
+            
+            if not (sortingListState == "done" or sortingList) and listEntries > 0 then
+                if scrollTarget >= listEntries then
+                    scrollTarget = 0
+                elseif scrollTarget < 0 then
+                    scrollTarget = listEntries-1
+                end
+                pressKey(KEY.ENTER,function()
+                    if selectedBand == nil then
+                        selectBand(scrollTarget+1)
+                    else
+                        local songTable = selectedBand[scrollTarget+1]
+                        selectedBand = nil
+                        scrollTarget = scrollTargetArtists
+                        scroll = scrollTarget
+                        
+                        playURL(songTable[1],songTable[2],songTable[3])
+                    end
+                end)
+            end
+            pressKey(KEY.BACKSPACE,function()
+                if selectedBand ~= nil then
+                    selectedBand = nil
+                    scrollTarget = scrollTargetArtists
+                    scroll = scrollTarget
+                end
+            end)
+        end
+        
+        function displaySongList(band)
+            if sortingListState == "done" or sortingList then return end
+            if not (currentSong == nil or table.isEmpty(currentSong)) then
+                if wait then
+                    playerState = "Loading..."
+                else
+                    if currentSong[3] ~= nil then
+                        playerState = isPlaying and ("Playing "..currentSong[2].." by "..currentSong[3]) or "Paused"
+                    else
+                        playerState = isPlaying and ("Playing "..currentSong[2]) or "Paused"
+                    end
+                end
+            else
+                playerState = "Idle"
+            end
+            
+            displayConsole("Music Player 6 ["..playerState.."]",function()
+                local menuHeight = 512
+                local itemHeight = 20
+                local startIndex = math.max(1, math.floor(scroll / itemHeight))
+                local endIndex = math.min(#bandNames, math.ceil((scroll + menuHeight) / itemHeight))
+                
+                if selectedBand == nil then
+                    listEntries = #bandNames
+                    -- Render band names
+                    for i = startIndex, endIndex do
+                        local bandName = bandNames[i]
+                        
+                        local yPos = 24 + (itemHeight * (i - 1)) - scroll * itemHeight
+                        
+                        if scrollTarget+1 == i then
+                            render.setColor(Color(255,255,0))
+                        else
+                            render.setColor(Color(255,255,255))
+                        end
+                        
+                        render.drawText(5, yPos, bandName, TEXT_ALIGN.LEFT)
+                    end
+                else
+                    listEntries = #selectedBand
+                    -- Render songs for the selected band
+                    local startIndexSongs = math.max(1, math.floor(scroll / itemHeight))
+                    local endIndexSongs = math.min(#selectedBand, math.ceil((scroll + menuHeight) / itemHeight))
+                    
+                    for i = startIndexSongs, endIndexSongs do
+                        local song = selectedBand[i]
+                        
+                        local yPos = 24 + (itemHeight * (i - 1)) - scroll * itemHeight
+                        
+                        if scrollTarget+1 == i then
+                            render.setColor(Color(255,255,0))
+                        else
+                            render.setColor(Color(255,255,255))
+                        end
+                        
+                        render.drawText(5, yPos, (song[4] == true and "[LOCAL] " or "[URL] ") .. song[2], TEXT_ALIGN.LEFT)
+                    end
+                end
+            end)
+        end
+        
+        hook.add("Render","_mainRender",function()
+            render.setFont(defaultFont)
+            controlMenus()
+            displaySongList()
+            displayListUpdate()
+        end)
+        hook.add("think","_mainThink",function()
+            if not table.isEmpty(httpQueue) then
+                local entry = httpQueue[1]
+                
+                if http.canRequest() and httpRequesting ~= true then
+                    httpRequesting = true
+                    
+                    local url = entry[1]
+                    
+                    http.get(url, function(urlData)
+                        local callback = entry[2]
+                        
+                        if callback then callback(urlData) end
+                        
+                        httpRequesting = false
+                        table.remove(httpQueue,1)
+                    end)
+                end
+            end
+            if _snd != nil and isValid(_snd) then
+                _snd:setPos(player():getPos())
+            end
+        end)
+    end
+    
+    if permissionSatisfied then
+        initialize()
+    else
+        setupPermissionRequest({"bass.loadURL","bass.loadFile","file.exists","file.read"},"Play music, Check and read music library from file", true)
+        hook.add("permissionrequest", "", function()
+            permissionSatisfied = hasPermissions()
+            if permissionSatisfied then
+                initialize()
+            end
+        end)
+    end
+end
